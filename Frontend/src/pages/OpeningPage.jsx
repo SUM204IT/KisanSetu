@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { Sprout, ShieldCheck, ArrowRight, Check, Languages } from "lucide-react";
+import { Sprout, ShieldCheck, Warehouse, ArrowRight, Check, Languages } from "lucide-react";
  
 /**
  * Kisan Procurement System — Opening Page (interactive)
@@ -8,6 +8,7 @@ import { Sprout, ShieldCheck, ArrowRight, Check, Languages } from "lucide-react"
  * Props:
  *  - onSelectFarmer(): called after the tap animation completes
  *  - onSelectAdmin(): called after the tap animation completes
+ *  - onSelectOperator(): called after the tap animation completes
  */
  
 const COPY = {
@@ -29,6 +30,10 @@ const COPY = {
     adminTitle: "Admin",
     adminDesc: "Manage procurement centres, verify submissions, and update schedules.",
     adminCta: "Admin sign in",
+    operatorTitle: "Operator",
+    operatorDesc:
+      "Run day-to-day procurement at your centre — check in farmers, record weighment, and update slot status.",
+    operatorCta: "Operator sign in",
     footer: "Smart India Hackathon · built for the field to the mandi",
     loading: "One moment",
   },
@@ -49,17 +54,21 @@ const COPY = {
     adminTitle: "एडमिन",
     adminDesc: "खरीद केंद्र प्रबंधित करें, जमा प्रविष्टियाँ जाँचें, और समय-सारणी अपडेट करें।",
     adminCta: "एडमिन साइन इन",
+    operatorTitle: "ऑपरेटर",
+    operatorDesc:
+      "अपने केंद्र पर रोज़ाना खरीद संभालें — किसानों की चेक-इन करें, तौल दर्ज करें, और स्लॉट स्थिति अपडेट करें।",
+    operatorCta: "ऑपरेटर साइन इन",
     footer: "स्मार्ट इंडिया हैकाथॉन · खेत से मंडी तक",
     loading: "एक क्षण",
   },
 };
  
-export default function OpeningPage({ onSelectFarmer, onSelectAdmin }) {
+export default function OpeningPage({ onSelectFarmer, onSelectAdmin, onSelectOperator }) {
   const [loaded, setLoaded] = useState(false);
   const [lang, setLang] = useState("en");
   const [tickerIndex, setTickerIndex] = useState(0);
   const [tickerVisible, setTickerVisible] = useState(true);
-  const [navState, setNavState] = useState({ farmer: "idle", admin: "idle" }); // idle | loading | done
+  const [navState, setNavState] = useState({ farmer: "idle", admin: "idle", operator: "idle" }); // idle | loading | done
   const heroRef = useRef(null);
   const t = COPY[lang];
  
@@ -97,14 +106,19 @@ export default function OpeningPage({ onSelectFarmer, onSelectAdmin }) {
     el.style.setProperty("--my", `${y}%`);
   }, []);
  
+  const roleHandlers = {
+    farmer: onSelectFarmer || (() => console.log("Continue as Farmer")),
+    admin: onSelectAdmin || (() => console.log("Admin sign in")),
+    operator: onSelectOperator || (() => console.log("Operator sign in")),
+  };
+ 
   const handleSelect = (role) => {
     if (navState[role] !== "idle") return;
     setNavState((s) => ({ ...s, [role]: "loading" }));
     setTimeout(() => {
       setNavState((s) => ({ ...s, [role]: "done" }));
       setTimeout(() => {
-        if (role === "farmer") onSelectFarmer ? onSelectFarmer() : console.log("Continue as Farmer");
-        else onSelectAdmin ? onSelectAdmin() : console.log("Admin sign in");
+        roleHandlers[role]();
         setNavState((s) => ({ ...s, [role]: "idle" }));
       }, 420);
     }, 520);
@@ -149,6 +163,7 @@ export default function OpeningPage({ onSelectFarmer, onSelectAdmin }) {
  
         .kps-farmer:hover { border-color: #E3A857; background: #23402C; box-shadow: 0 10px 30px rgba(0,0,0,0.25); }
         .kps-admin:hover { border-color: #8FA48C; background: #1B2E22; }
+        .kps-operator:hover { border-color: #8FA48C; background: #1B2E22; }
  
         .kps-icon-wrap { transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
         .kps-panel:hover .kps-icon-wrap { transform: scale(1.1) rotate(-4deg); }
@@ -319,6 +334,36 @@ export default function OpeningPage({ onSelectFarmer, onSelectAdmin }) {
                 )}
               </span>
             </button>
+ 
+            <div className="kps-divider" style={styles.divider} aria-hidden="true">
+              <span style={styles.dividerDot} />
+              <span style={styles.dividerDot} />
+              <span style={styles.dividerDot} />
+            </div>
+ 
+            <button
+              className="kps-panel kps-operator"
+              style={styles.operatorPanel}
+              onClick={() => handleSelect("operator")}
+            >
+              {navState.operator === "loading" && <span className="kps-loading-sweep" />}
+ 
+              <span className="kps-icon-wrap" style={styles.panelIconWrapMuted}>
+                {navState.operator === "done" ? (
+                  <Check className="kps-check-pop" size={22} color="#B9C2AE" strokeWidth={2.4} />
+                ) : (
+                  <Warehouse size={24} color="#B9C2AE" strokeWidth={1.8} />
+                )}
+              </span>
+              <span style={styles.panelTitleMuted}>{t.operatorTitle}</span>
+              <span style={styles.panelDescMuted}>{t.operatorDesc}</span>
+              <span style={styles.panelCtaMuted}>
+                {navState.operator === "idle" ? t.operatorCta : t.loading}
+                {navState.operator === "idle" && (
+                  <ArrowRight className="kps-arrow" size={15} style={{ marginLeft: 8 }} />
+                )}
+              </span>
+            </button>
           </section>
         </main>
  
@@ -440,7 +485,7 @@ const styles = {
     alignItems: "stretch",
     gap: "0",
     width: "100%",
-    maxWidth: "780px",
+    maxWidth: "1040px",
   },
   divider: {
     display: "flex",
@@ -528,6 +573,19 @@ const styles = {
     fontWeight: 600,
     color: "#B9C2AE",
     marginTop: "auto",
+  },
+  operatorPanel: {
+    flex: "0.85",
+    background: "#1A2C20",
+    border: "1px solid #263D2C",
+    borderRadius: "16px",
+    padding: "30px 26px",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    textAlign: "left",
+    cursor: "pointer",
+    fontFamily: "'Inter', sans-serif",
   },
   footer: {
     position: "relative",

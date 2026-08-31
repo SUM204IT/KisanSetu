@@ -28,6 +28,13 @@ const adminSchema = new mongoose.Schema(
       required: true,
       select: false,
     },
+
+    role: {
+      type: String,
+      enum: ["Admin"],
+      default: "Admin",
+    },
+
     isActive: {
       type: Boolean,
       default: true,

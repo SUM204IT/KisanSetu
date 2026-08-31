@@ -2,12 +2,11 @@ const mongoose = require("mongoose");
 
 const procurementCentreSchema = new mongoose.Schema(
   {
-    centreCode: {
+    centreId: {
       type: String,
       required: true,
       unique: true,
       trim: true,
-      uppercase: true,
     },
 
     name: {
@@ -40,58 +39,31 @@ const procurementCentreSchema = new mongoose.Schema(
       trim: true,
     },
 
-    location: {
-      latitude: {
-        type: Number,
-        required: true,
-      },
-
-      longitude: {
-        type: Number,
-        required: true,
-      },
+    supportedCrops: {
+      type: [String],
+      required: true,
     },
 
-    // Number of farmers that can be processed in one day
     dailyCapacity: {
       type: Number,
       required: true,
       min: 1,
     },
 
-    // Number of active procurement counters
     totalCounters: {
       type: Number,
       required: true,
       min: 1,
-      default: 1,
     },
 
-    workingHours: {
-      start: {
-        type: String,
-        required: true,
-        default: "09:00",
-      },
-
-      end: {
-        type: String,
-        required: true,
-        default: "17:00",
-      },
+    openingTime: {
+      type: String,
+      required: true,
     },
 
-    supportedCrops: [
-      {
-        type: String,
-        trim: true,
-      },
-    ],
-
-    averageProcessingTime: {
-      type: Number,
-      default: 10,
-      min: 1,
+    closingTime: {
+      type: String,
+      required: true,
     },
 
     isActive: {

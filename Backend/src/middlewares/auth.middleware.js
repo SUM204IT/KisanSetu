@@ -1,26 +1,31 @@
 const jwt = require("jsonwebtoken");
 
-const farmerAuthMiddleware = async (req, res, next) => {
+const authMiddleware = (req, res, next) => {
   try {
     const { token } = req.cookies;
 
     if (!token) {
       return res.status(401).json({
         success: false,
-        message: "Token missing",
+        message: "Authentication required.",
       });
     }
-    
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    const decoded = jwt.verify(
+      token,
+      process.env.JWT_SECRET
+    );
+
     req.user = decoded;
 
     next();
+
   } catch (error) {
     return res.status(401).json({
       success: false,
-      message: "Unauthorized access",
+      message: "Invalid or expired token.",
     });
   }
 };
 
-module.exports = {farmerAuthMiddleware};
+module.exports = { authMiddleware };

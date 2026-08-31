@@ -21,4 +21,7 @@ app.use("/api/farmer", farmerRoutes);
 const adminRoutes = require("./routes/admin.routes");
 app.use("/api/admin", adminRoutes);
 
+const operatorRoutes = require("./routes/operator.routes");
+app.use("/api/operator", operatorRoutes);
+
 module.exports= app;
