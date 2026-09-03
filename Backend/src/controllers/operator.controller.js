@@ -1,3 +1,6 @@
+const mongoose = require("mongoose");
+const { createNotification } = require("../services/notification.service");
+
 const Operator = require("../models/operator.model");
 const ProcurementCentre = require("../models/procurementCentre.model");
 const Booking = require("../models/booking.model");
@@ -5,6 +8,19 @@ const Slot = require("../models/slot.model");
 
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+
+
+const getDayRange = () => {
+  const now = new Date();
+
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+
+  const end = new Date(now);
+  end.setHours(23, 59, 59, 999);
+
+  return { start, end };
+};
 
 const operatorLogin = async (req, res) => {
   try {
@@ -97,6 +113,19 @@ const operatorLogin = async (req, res) => {
   }
 };
 
+const logoutOperator = (req, res) => {
+  res.clearCookie("token", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: false,
+  });
+
+  return res.status(200).json({
+    success: true,
+    message: "Operator logged out successfully.",
+  });
+};
+
 const getMyCentre = async (req, res) => {
   try {
     const operator = await Operator.findById(req.user.id);
@@ -139,26 +168,141 @@ const createSlot = async (req, res) => {
   try {
     const centreId = req.user.assignedCentre;
     const operatorId = req.user.id;
+
     const { startTime, endTime, capacity } = req.body;
- 
-    if (!startTime || !endTime) {
+
+    // ---------------------------------------
+    // 1. Required fields validation
+    // ---------------------------------------
+    if (!startTime || !endTime || capacity === undefined) {
       return res.status(400).json({
         success: false,
-        message: "Please provide both start and end time.",
+        message: "Please provide start time, end time and capacity.",
       });
     }
- 
-    const { start } = getDayRange();
- 
+
+    // ---------------------------------------
+    // 2. Time format validation
+    // Expected format: HH:mm
+    // ---------------------------------------
+    const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+    if (!timeRegex.test(startTime) || !timeRegex.test(endTime)) {
+      return res.status(400).json({
+        success: false,
+        message: "Time must be in valid HH:mm format.",
+      });
+    }
+
+    // ---------------------------------------
+    // 3. Convert time into minutes
+    // ---------------------------------------
+    const [startHour, startMinute] = startTime.split(":").map(Number);
+    const [endHour, endMinute] = endTime.split(":").map(Number);
+
+    const startMinutes = startHour * 60 + startMinute;
+    const endMinutes = endHour * 60 + endMinute;
+
+    // ---------------------------------------
+    // 4. End time must be after start time
+    // ---------------------------------------
+    if (endMinutes <= startMinutes) {
+      return res.status(400).json({
+        success: false,
+        message: "End time must be after start time.",
+      });
+    }
+
+    // ---------------------------------------
+    // 5. Capacity validation
+    // ---------------------------------------
+    const numericCapacity = Number(capacity);
+
+    if (
+      !Number.isFinite(numericCapacity) ||
+      !Number.isInteger(numericCapacity) ||
+      numericCapacity < 1
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Capacity must be a positive whole number.",
+      });
+    }
+
+    // ---------------------------------------
+    // 6. Get assigned procurement centre
+    // ---------------------------------------
+    const centre = await ProcurementCentre.findById(centreId);
+
+    if (!centre) {
+      return res.status(404).json({
+        success: false,
+        message: "Assigned procurement centre not found.",
+      });
+    }
+
+    // ---------------------------------------
+    // 7. Validate centre operating hours
+    // ---------------------------------------
+    const centreOpeningMinutes =
+      Number(centre.openingTime.split(":")[0]) * 60 +
+      Number(centre.openingTime.split(":")[1]);
+
+    const centreClosingMinutes =
+      Number(centre.closingTime.split(":")[0]) * 60 +
+      Number(centre.closingTime.split(":")[1]);
+
+    if (
+      startMinutes < centreOpeningMinutes ||
+      endMinutes > centreClosingMinutes
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: `Slot must be within centre operating hours (${centre.openingTime} - ${centre.closingTime}).`,
+      });
+    }
+
+    // ---------------------------------------
+    // 8. Get today's date range
+    // ---------------------------------------
+    const { start, end } = getDayRange();
+
+    // ---------------------------------------
+    // 9. Check overlapping slots
+    // ---------------------------------------
+    const existingSlot = await Slot.findOne({
+      centre: centreId,
+      date: {
+        $gte: start,
+        $lte: end,
+      },
+      startTime: { $lt: endTime },
+      endTime: { $gt: startTime },
+    });
+
+    if (existingSlot) {
+      return res.status(400).json({
+        success: false,
+        message: `Slot overlaps with existing slot (${existingSlot.startTime} - ${existingSlot.endTime}).`,
+      });
+    }
+
+    // ---------------------------------------
+    // 10. Create slot
+    // ---------------------------------------
     const slot = await Slot.create({
       centre: centreId,
       date: start,
       startTime,
       endTime,
-      capacity: capacity || 20,
-      createdBy: operatorId
+      capacity: numericCapacity,
+      createdBy: operatorId,
+      status: "open",
     });
- 
+
+    // ---------------------------------------
+    // 11. Success response
+    // ---------------------------------------
     return res.status(201).json({
       success: true,
       message: "Slot created successfully.",
@@ -166,7 +310,11 @@ const createSlot = async (req, res) => {
     });
   } catch (error) {
     console.error("CREATE SLOT ERROR =>", error);
-    return res.status(500).json({ success: false, message: "Internal server error." });
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error.",
+    });
   }
 };
 
@@ -174,28 +322,79 @@ const getTodaySlots = async (req, res) => {
   try {
     const centreId = req.user.assignedCentre;
     const { start, end } = getDayRange();
- 
+
+    // ---------------------------------------
+    // 1. Fetch today's slots
+    // ---------------------------------------
     const slots = await Slot.find({
       centre: centreId,
       date: { $gte: start, $lte: end },
     }).sort({ startTime: 1 });
- 
+
+    // ---------------------------------------
+    // 2. Add booking counts and status
+    // ---------------------------------------
     const slotsWithCounts = await Promise.all(
       slots.map(async (slot) => {
         const booked = await Booking.countDocuments({
           slot: slot._id,
           status: { $ne: "cancelled" },
         });
+
+        // ---------------------------------------
+        // 3. Calculate remaining seats
+        // ---------------------------------------
+        const remainingSeats = Math.max(
+          slot.capacity - booked,
+          0
+        );
+
+        // ---------------------------------------
+        // 4. Determine slot status
+        // ---------------------------------------
+        let slotStatus = "open";
+
+        if (booked >= slot.capacity) {
+          slotStatus = "full";
+        }
+
+        // ---------------------------------------
+        // 5. Sync status and bookedCount in DB
+        // ---------------------------------------
+        if (
+          slot.bookedCount !== booked ||
+          slot.status !== slotStatus
+        ) {
+          await Slot.findByIdAndUpdate(
+            slot._id,
+            {
+              bookedCount: booked,
+              status: slotStatus,
+            },
+            {
+              returnDocument: "after",
+            }
+          );
+        }
+
+        // ---------------------------------------
+        // 6. Return slot information
+        // ---------------------------------------
         return {
           _id: slot._id,
           startTime: slot.startTime,
           endTime: slot.endTime,
           capacity: slot.capacity,
           booked,
+          remainingSeats,
+          status: slotStatus,
         };
       })
     );
- 
+
+    // ---------------------------------------
+    // 7. Success response
+    // ---------------------------------------
     return res.status(200).json({
       success: true,
       message: "Today's slots fetched successfully.",
@@ -203,7 +402,11 @@ const getTodaySlots = async (req, res) => {
     });
   } catch (error) {
     console.error("GET TODAY SLOTS ERROR =>", error);
-    return res.status(500).json({ success: false, message: "Internal server error." });
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error.",
+    });
   }
 };
 
@@ -211,27 +414,594 @@ const getTodayOverview = async (req, res) => {
   try {
     const centreId = req.user.assignedCentre;
     const { start, end } = getDayRange();
- 
-    const bookings = await Booking.find({
+
+    const baseQuery = {
       centre: centreId,
       date: { $gte: start, $lte: end },
-    }).select("status");
- 
-    const total = bookings.length;
-    const completed = bookings.filter((b) => b.status === "completed").length;
-    const waiting = bookings.filter((b) => b.status === "waiting").length;
-    const processing = bookings.filter((b) => b.status === "processing").length;
-    // "Checked In" = anyone who has physically arrived: waiting + processing + completed
-    const checkedIn = waiting + processing + completed;
- 
+    };
+
+    const [
+      total,
+      booked,
+      waiting,
+      processing,
+      completed,
+      noShow,
+      cancelled,
+    ] = await Promise.all([
+      Booking.countDocuments(baseQuery),
+
+      Booking.countDocuments({
+        ...baseQuery,
+        status: "booked",
+      }),
+
+      Booking.countDocuments({
+        ...baseQuery,
+        status: "waiting",
+      }),
+
+      Booking.countDocuments({
+        ...baseQuery,
+        status: "processing",
+      }),
+
+      Booking.countDocuments({
+        ...baseQuery,
+        status: "completed",
+      }),
+
+      Booking.countDocuments({
+        ...baseQuery,
+        status: "no_show",
+      }),
+
+      Booking.countDocuments({
+        ...baseQuery,
+        status: "cancelled",
+      }),
+    ]);
+
     return res.status(200).json({
       success: true,
       message: "Today's overview fetched successfully.",
-      overview: { total, checkedIn, waiting, completed },
+      overview: {
+        total,
+        booked,
+        waiting,
+        processing,
+        completed,
+        noShow,
+        cancelled,
+      },
     });
   } catch (error) {
     console.error("GET TODAY OVERVIEW ERROR =>", error);
-    return res.status(500).json({ success: false, message: "Internal server error." });
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error.",
+    });
+  }
+};
+
+const checkInFarmer = async (req, res) => {
+  try {
+    const centreId = req.user.assignedCentre;
+    const { slotId } = req.params;
+    const { start, end } = getDayRange();
+    const { token } = req.body;
+
+    if (!slotId) {
+      return res.status(400).json({
+        success: false,
+        message: "Slot ID is required.",
+      });
+    }
+
+    if (!token) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a booking token.",
+      });
+    }
+
+    // Verify selected slot belongs to operator's centre and is for today
+    const slot = await Slot.findOne({
+      _id: slotId,
+      centre: centreId,
+      date: { $gte: start, $lte: end },
+    });
+
+    if (!slot) {
+      return res.status(404).json({
+        success: false,
+        message: "Today's slot not found.",
+      });
+    }
+
+    const booking = await Booking.findOneAndUpdate(
+      {
+        centre: centreId,
+        slot: slotId,
+        date: { $gte: start, $lte: end },
+        token: token.trim().toUpperCase(),
+        status: "booked",
+      },
+      {
+        status: "waiting",
+        checkInAt: new Date(),
+      },
+      {
+        returnDocument: "after",
+      }
+    )
+      .populate("farmer", "farmerId name mobile")
+      .populate("slot", "startTime endTime");
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message:
+          "Booking not found in this slot, already checked in, or not for today.",
+      });
+    }
+
+    await createNotification({
+  farmer: booking.farmer._id,
+  booking: booking._id,
+  type: "check_in",
+  title: "Check-In Successful",
+  message: `You have been checked in successfully. Your token is ${booking.token}. Please wait for your turn.`,
+});
+    return res.status(200).json({
+      success: true,
+      message: "Farmer checked in successfully.",
+      booking,
+    });
+  } catch (error) {
+    console.error("CHECK IN FARMER ERROR =>", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error.",
+    });
+  }
+};
+
+const getCurrentQueue = async (req, res) => {
+  try {
+    const centreId = req.user.assignedCentre;
+    const { slotId } = req.params;
+    const { start, end } = getDayRange();
+
+    // ---------------------------------------
+    // 1. Validate slotId
+    // ---------------------------------------
+    if (!slotId) {
+      return res.status(400).json({
+        success: false,
+        message: "Slot ID is required.",
+      });
+    }
+
+    // ---------------------------------------
+    // 2. Check slot belongs to operator's centre
+    // ---------------------------------------
+    const slot = await Slot.findOne({
+      _id: slotId,
+      centre: centreId,
+      date: { $gte: start, $lte: end },
+    });
+
+    if (!slot) {
+      return res.status(404).json({
+        success: false,
+        message: "Today's slot not found.",
+      });
+    }
+
+    // ---------------------------------------
+    // 3. Get currently processing farmer
+    // ---------------------------------------
+    const processing = await Booking.findOne({
+      centre: centreId,
+      slot: slotId,
+      date: { $gte: start, $lte: end },
+      status: "processing",
+    })
+      .populate("farmer", "farmerId name mobile")
+      .populate("slot", "startTime endTime");
+
+    // ---------------------------------------
+    // 4. Get waiting farmers
+    // ---------------------------------------
+    const waiting = await Booking.find({
+      centre: centreId,
+      slot: slotId,
+      date: { $gte: start, $lte: end },
+      status: "waiting",
+    })
+      .sort({ checkInAt: 1 })
+      .populate("farmer", "farmerId name mobile")
+      .populate("slot", "startTime endTime");
+
+    // ---------------------------------------
+    // 5. Get slot booking count
+    // ---------------------------------------
+    const totalBooked = await Booking.countDocuments({
+      slot: slotId,
+      status: { $ne: "cancelled" },
+    });
+
+    const waitingCount = waiting.length;
+    const processingCount = processing ? 1 : 0;
+
+    // ---------------------------------------
+    // 6. Success response
+    // ---------------------------------------
+    return res.status(200).json({
+      success: true,
+      message: "Slot queue fetched successfully.",
+
+      slot: {
+        _id: slot._id,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
+        capacity: slot.capacity,
+        booked: totalBooked,
+        remainingSeats: Math.max(slot.capacity - totalBooked, 0),
+        status: totalBooked >= slot.capacity ? "full" : slot.status,
+      },
+
+      processing,
+      waiting,
+
+      counts: {
+        totalBooked,
+        waiting: waitingCount,
+        processing: processingCount,
+      },
+    });
+  } catch (error) {
+    console.error("GET SLOT QUEUE ERROR =>", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error.",
+    });
+  }
+};
+
+
+const completeCurrentFarmer = async (req, res) => {
+  try {
+    const centreId = req.user.assignedCentre;
+    const { slotId } = req.params;
+    const { start, end } = getDayRange();
+    const { recordedQty } = req.body;
+
+    if (!slotId) {
+      return res.status(400).json({
+        success: false,
+        message: "Slot ID is required.",
+      });
+    }
+
+    if (
+      recordedQty === undefined ||
+      recordedQty === null ||
+      Number(recordedQty) <= 0
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid recorded quantity.",
+      });
+    }
+
+    const numericQty = Number(recordedQty);
+
+    if (!Number.isFinite(numericQty) || numericQty <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Recorded quantity must be a valid positive number.",
+      });
+    }
+
+    // Verify selected slot belongs to operator's centre and is for today
+    const slot = await Slot.findOne({
+      _id: slotId,
+      centre: centreId,
+      date: { $gte: start, $lte: end },
+    });
+
+    if (!slot) {
+      return res.status(404).json({
+        success: false,
+        message: "Today's slot not found.",
+      });
+    }
+
+    const current = await Booking.findOneAndUpdate(
+      {
+        centre: centreId,
+        slot: slotId,
+        date: { $gte: start, $lte: end },
+        status: "processing",
+      },
+      {
+        status: "completed",
+        recordedQty: numericQty,
+        completedAt: new Date(),
+      },
+      {
+        returnDocument: "after",
+      }
+    )
+      .populate("farmer", "farmerId name mobile")
+      .populate("slot", "startTime endTime");
+
+    if (!current) {
+      return res.status(404).json({
+        success: false,
+        message: "No farmer is currently being processed in this slot.",
+      });
+    }
+
+    await createNotification({
+  farmer: booking.farmer,
+  booking: booking._id,
+  type: "procurement_completed",
+  title: "Procurement Completed",
+  message: `Your procurement for token ${booking.token} has been completed successfully. Recorded quantity: ${recordedQty}.`,
+});
+    return res.status(200).json({
+      success: true,
+      message: "Procurement completed successfully.",
+      booking: current,
+    });
+  } catch (error) {
+    console.error("COMPLETE CURRENT FARMER ERROR =>", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error.",
+    });
+  }
+};
+
+const callNextFarmer = async (req, res) => {
+  try {
+    const centreId = req.user.assignedCentre;
+    const { slotId } = req.params;
+    const { token } = req.body;
+    const { start, end } = getDayRange();
+
+    if (!slotId) {
+      return res.status(400).json({
+        success: false,
+        message: "Slot ID is required.",
+      });
+    }
+
+    // Verify selected slot belongs to operator's centre and is for today
+    const slot = await Slot.findOne({
+      _id: slotId,
+      centre: centreId,
+      date: { $gte: start, $lte: end },
+    });
+
+    if (!slot) {
+      return res.status(404).json({
+        success: false,
+        message: "Today's slot not found.",
+      });
+    }
+
+    // Check if someone is already being processed in this slot
+    const alreadyProcessing = await Booking.findOne({
+      centre: centreId,
+      slot: slotId,
+      date: { $gte: start, $lte: end },
+      status: "processing",
+    });
+
+    if (alreadyProcessing) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "A farmer is already being processed in this slot. Complete that farmer first.",
+      });
+    }
+
+    const query = {
+      centre: centreId,
+      slot: slotId,
+      date: { $gte: start, $lte: end },
+      status: "waiting",
+    };
+
+    // Optional token
+    if (token) {
+      query.token = token.trim().toUpperCase();
+    }
+
+    const next = await Booking.findOneAndUpdate(
+      query,
+      {
+        status: "processing",
+        calledAt: new Date(),
+        processingAt: new Date(),
+      },
+      {
+        returnDocument: "after",
+        sort: { checkInAt: 1 },
+      }
+    )
+      .populate("farmer", "farmerId name mobile")
+      .populate("slot", "startTime endTime");
+
+    if (!next) {
+      return res.status(404).json({
+        success: false,
+        message: token
+          ? "That token is not waiting in this slot."
+          : "No farmers waiting in this slot.",
+      });
+    }
+
+    await createNotification({
+  farmer: booking.farmer,
+  booking: booking._id,
+  type: "turn_called",
+  title: "Your Turn",
+  message: `Token ${booking.token} has been called. Please proceed to the procurement counter.`,
+});
+
+    return res.status(200).json({
+      success: true,
+      message: "Farmer called successfully.",
+      processing: next,
+    });
+  } catch (error) {
+    console.error("CALL NEXT FARMER ERROR =>", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error.",
+    });
+  }
+};
+
+const markNoShow = async (req, res) => {
+  try {
+    const centreId = req.user.assignedCentre;
+    const { slotId } = req.params;
+    const { start, end } = getDayRange();
+    const { token } = req.body;
+
+    if (!slotId) {
+      return res.status(400).json({
+        success: false,
+        message: "Slot ID is required.",
+      });
+    }
+
+    if (!token) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a booking token.",
+      });
+    }
+
+    // Verify selected slot belongs to operator's centre and is for today
+    const slot = await Slot.findOne({
+      _id: slotId,
+      centre: centreId,
+      date: { $gte: start, $lte: end },
+    });
+
+    if (!slot) {
+      return res.status(404).json({
+        success: false,
+        message: "Today's slot not found.",
+      });
+    }
+
+    const booking = await Booking.findOneAndUpdate(
+      {
+        centre: centreId,
+        slot: slotId,
+        date: { $gte: start, $lte: end },
+        token: token.trim().toUpperCase(),
+        status: "booked",
+      },
+      {
+        status: "no_show",
+        cancellationReason: "Farmer did not arrive.",
+      },
+      {
+        returnDocument: "after",
+      }
+    )
+      .populate("farmer", "farmerId name mobile")
+      .populate("slot", "startTime endTime");
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message:
+          "Booking not found in this slot, already checked in, or not eligible for no-show.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Farmer marked as no-show successfully.",
+      booking,
+    });
+  } catch (error) {
+    console.error("MARK NO SHOW ERROR =>", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error.",
+    });
+  }
+};
+
+const getTodayProcurementSummary = async (req, res) => {
+  try {
+    const centreId = req.user.assignedCentre;
+    const { start, end } = getDayRange();
+
+    const summary = await Booking.aggregate([
+      {
+        $match: {
+          centre: new mongoose.Types.ObjectId(centreId),
+          date: { $gte: start, $lte: end },
+          status: "completed",
+        },
+      },
+      {
+        $group: {
+          _id: "$crop",
+          totalQty: {
+            $sum: { $ifNull: ["$recordedQty", 0] },
+          },
+          completedFarmers: { $sum: 1 },
+        },
+      },
+    ]);
+
+    const totalQty = summary.reduce(
+      (sum, item) => sum + item.totalQty,
+      0
+    );
+
+    const totalCompletedFarmers = summary.reduce(
+      (sum, item) => sum + item.completedFarmers,
+      0
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Today's procurement summary fetched successfully.",
+      breakdown: summary.map((item) => ({
+        crop: item._id,
+        quantity: item.totalQty,
+        completedFarmers: item.completedFarmers,
+      })),
+      totalQty,
+      totalCompletedFarmers,
+    });
+  } catch (error) {
+    console.error("GET PROCUREMENT SUMMARY ERROR =>", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error.",
+    });
   }
 };
 
@@ -240,214 +1010,13 @@ module.exports = {
   getMyCentre,
   createSlot,
   getTodaySlots,
-  getTodayOverview
+  getTodayOverview,
+  checkInFarmer,
+  getCurrentQueue,
+  completeCurrentFarmer,
+  callNextFarmer,
+  markNoShow,
+  getTodayProcurementSummary,
+  logoutOperator
 };
  
-// const getCurrentQueue = async (req, res) => {
-//   try {
-//     const centreId = req.user.assignedCentre;
-//     const { start, end } = getDayRange();
- 
-//     const processing = await Booking.findOne({
-//       centre: centreId,
-//       date: { $gte: start, $lte: end },
-//       status: "processing",
-//     }).populate("slot", "startTime endTime");
- 
-//     const waiting = await Booking.find({
-//       centre: centreId,
-//       date: { $gte: start, $lte: end },
-//       status: "waiting",
-//     })
-//       .sort({ checkInAt: 1 }) // first checked in, first served
-//       .populate("slot", "startTime endTime");
- 
-//     return res.status(200).json({
-//       success: true,
-//       message: "Current queue fetched successfully.",
-//       processing,
-//       waiting,
-//     });
-//   } catch (error) {
-//     console.error("GET CURRENT QUEUE ERROR =>", error);
-//     return res.status(500).json({ success: false, message: "Internal server error." });
-//   }
-// };
-
-// Calls the next waiting farmer (FIFO), or a specific token if provided
-// in the body — used both by "Call Next Farmer" and the per-row "Call" button.
-// const callNextFarmer = async (req, res) => {
-//   try {
-//     const centreId = req.user.assignedCentre;
-//     const { start, end } = getDayRange();
-//     const { token } = req.body; // optional
- 
-//     const alreadyProcessing = await Booking.findOne({
-//       centre: centreId,
-//       date: { $gte: start, $lte: end },
-//       status: "processing",
-//     });
- 
-//     if (alreadyProcessing) {
-//       return res.status(409).json({
-//         success: false,
-//         message: "A farmer is already being processed. Complete that one first.",
-//       });
-//     }
- 
-//     const query = {
-//       centre: centreId,
-//       date: { $gte: start, $lte: end },
-//       status: "waiting",
-//     };
-//     if (token) query.token = token.trim().toUpperCase();
- 
-//     const next = await Booking.findOneAndUpdate(
-//       query,
-//       { status: "processing", calledAt: new Date() },
-//       { returnDocument: "after", sort: { checkInAt: 1 } }
-//     );
- 
-//     if (!next) {
-//       return res.status(404).json({
-//         success: false,
-//         message: token
-//           ? "That token is not in the waiting queue."
-//           : "No farmers waiting in the queue.",
-//       });
-//     }
- 
-//     return res.status(200).json({
-//       success: true,
-//       message: "Farmer called successfully.",
-//       processing: next,
-//     });
-//   } catch (error) {
-//     console.error("CALL NEXT FARMER ERROR =>", error);
-//     return res.status(500).json({ success: false, message: "Internal server error." });
-//   }
-// };
- 
-// Marks the currently-processing farmer as completed and records the weighed quantity
-// const completeCurrentFarmer = async (req, res) => {
-//   try {
-//     const centreId = req.user.assignedCentre;
-//     const { start, end } = getDayRange();
-//     const { recordedQty } = req.body;
- 
-//     if (!recordedQty || recordedQty <= 0) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Please provide a valid recorded quantity.",
-//       });
-//     }
- 
-//     const current = await Booking.findOneAndUpdate(
-//       {
-//         centre: centreId,
-//         date: { $gte: start, $lte: end },
-//         status: "processing",
-//       },
-//       { status: "completed", recordedQty, completedAt: new Date() },
-//       { returnDocument: "after", }
-//     );
- 
-//     if (!current) {
-//       return res.status(404).json({
-//         success: false,
-//         message: "No farmer is currently being processed.",
-//       });
-//     }
- 
-//     return res.status(200).json({
-//       success: true,
-//       message: "Procurement completed successfully.",
-//       booking: current,
-//     });
-//   } catch (error) {
-//     console.error("COMPLETE CURRENT FARMER ERROR =>", error);
-//     return res.status(500).json({ success: false, message: "Internal server error." });
-//   }
-// };
- 
-// ---------- check-in ----------
- 
-// // const checkInFarmer = async (req, res) => {
-//   try {
-//     const centreId = req.user.assignedCentre;
-//     const { start, end } = getDayRange();
-//     const { token } = req.body;
- 
-//     if (!token) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "Please provide a booking token.",
-//       });
-//     }
- 
-//     const booking = await Booking.findOneAndUpdate(
-//       {
-//         centre: centreId,
-//         date: { $gte: start, $lte: end },
-//         token: token.trim().toUpperCase(),
-//         status: "booked",
-//       },
-//       { status: "waiting", checkInAt: new Date() },
-//       { returnDocument: "after" }
-//     );
- 
-//     if (!booking) {
-//       return res.status(404).json({
-//         success: false,
-//         message: "Booking not found, already checked in, or not for today.",
-//       });
-//     }
- 
-//     return res.status(200).json({
-//       success: true,
-//       message: "Farmer checked in successfully.",
-//       booking,
-//     });
-//   } catch (error) {
-//     console.error("CHECK IN FARMER ERROR =>", error);
-//     return res.status(500).json({ success: false, message: "Internal server error." });
-//   }
-// // };
- 
- 
-// ---------- procurement summary ----------
- 
-// // const getTodayProcurementSummary = async (req, res) => {
-//   try {
-//     const centreId = req.user.assignedCentre;
-//     const { start, end } = getDayRange();
- 
-//     const summary = await Booking.aggregate([
-//       {
-//         $match: {
-//           centre: new mongoose.Types.ObjectId(centreId),
-//           date: { $gte: start, $lte: end },
-//           status: "completed",
-//         },
-//       },
-//       {
-//         $group: {
-//           _id: "$crop",
-//           totalQty: { $sum: "$recordedQty" },
-//         },
-//       },
-//     ]);
- 
-//     const totalQty = summary.reduce((sum, s) => sum + s.totalQty, 0);
- 
-//     return res.status(200).json({
-//       success: true,
-//       message: "Today's procurement summary fetched successfully.",
-//       breakdown: summary.map((s) => ({ crop: s._id, quantity: s.totalQty })),
-//       totalQty,
-//     });
-//   } catch (error) {
-//     console.error("GET PROCUREMENT SUMMARY ERROR =>", error);
-//     return res.status(500).json({ success: false, message: "Internal server error." });
-//   }
-// // };

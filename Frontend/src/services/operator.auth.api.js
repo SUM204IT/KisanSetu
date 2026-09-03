@@ -50,16 +50,12 @@ export async function getMyCentre() {
   }
 }
 
-// =========================
-// CREATE SLOT
-// =========================
 export async function createSlot(slotData) {
   try {
     const response = await api.post(
-      "/operator/slots",
+      "/operator/create-slot",
       slotData
     );
-
     return response.data;
   } catch (error) {
     return {
@@ -111,33 +107,30 @@ export async function getTodayOverview() {
   }
 }
 
-// =========================
-// CURRENT QUEUE
-// =========================
-export async function getCurrentQueue() {
+export async function getCurrentQueue(slotId) {
   try {
-    const response = await api.get(
-      "/operator/current-queue"
-    );
-
+    const response = await api.get(`/operator/slots/${slotId}/queue`);
     return response.data;
   } catch (error) {
     return {
       success: false,
       message:
         error.response?.data?.message ||
-        "Unable to fetch current queue.",
+        "Unable to fetch slot queue.",
     };
   }
 }
 
-// =========================
 // CALL NEXT FARMER
 // =========================
-export async function callNextFarmer() {
+
+export async function callNextFarmer(slotId, token = "") {
   try {
     const response = await api.post(
-      "/operator/call-next"
+      `/operator/slots/${slotId}/call-next`,
+      {
+        token,
+      }
     );
 
     return response.data;
@@ -151,15 +144,12 @@ export async function callNextFarmer() {
   }
 }
 
-// =========================
-// CHECK-IN FARMER
-// =========================
-export async function checkInFarmer(bookingId) {
+export async function checkInFarmer(slotId, token) {
   try {
     const response = await api.post(
-      "/operator/check-in",
+      `/operator/slots/${slotId}/check-in`,
       {
-        bookingId,
+        token,
       }
     );
 
@@ -174,22 +164,12 @@ export async function checkInFarmer(bookingId) {
   }
 }
 
-// =========================
-// COMPLETE CURRENT FARMER
-// =========================
-export async function completeCurrentFarmer({
-  bookingId,
-  recordedQty,
-}) {
+export async function completeCurrentFarmer(slotId, recordedQty) {
   try {
-    const response = await api.post(
-      "/operator/complete",
+    const response = await api.patch(
+      `/operator/slots/${slotId}/complete-current`,
       {
-        bookingId,
-        recordedQty:
-          recordedQty !== undefined
-            ? Number(recordedQty)
-            : undefined,
+        recordedQty: Number(recordedQty),
       }
     );
 
@@ -204,13 +184,30 @@ export async function completeCurrentFarmer({
   }
 }
 
-// =========================
-// PROCUREMENT SUMMARY
-// =========================
+export async function markNoShow(slotId, token) {
+  try {
+    const response = await api.patch(
+      `/operator/slots/${slotId}/no-show`,
+      {
+        token,
+      }
+    );
+
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message:
+        error.response?.data?.message ||
+        "Unable to mark farmer as no-show.",
+    };
+  }
+}
+
 export async function getTodayProcurementSummary() {
   try {
     const response = await api.get(
-      "/operator/procurement-summary"
+      "/operator/today-procurement-summary"
     );
 
     return response.data;
@@ -224,9 +221,6 @@ export async function getTodayProcurementSummary() {
   }
 }
 
-// =========================
-// LOGOUT
-// =========================
 export async function logoutOperator() {
   try {
     const response = await api.post(

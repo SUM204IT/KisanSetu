@@ -1,7 +1,12 @@
 import { createBrowserRouter } from "react-router";
 
 import OpeningPage from "./src/pages/OpeningPage";
-import OperatorHome from "./src/pages/OperatorHome";
+import OperatorHome from "./src/pages/Operator/OperatorHome";
+import OperatorLogin from "./src/pages/Operator/OperatorLogin";
+import OperatorOverview from "./src/pages/Operator/OperatorOverview";
+import OperatorSlotManagement from "./src/pages/Operator/OperatorSlotManagement";
+
+
 
 import AdminHome from "./src/pages/Admin/AdminHome";
 import AdminLogin from "./src/pages/Admin/AdminLogin";
@@ -21,6 +26,7 @@ import FarmerSlots from "./src/pages/Farmer/FarmerSlots";
 import FarmerBookings from "./src/pages/Farmer/FarmerBookings";
 
 import AdminProtectedRoute from "./src/components/AdminProtectedRoute";
+import OperatorProtectedRoute from "./src/components/OperatorProtectedRoute";
 
 export const router = createBrowserRouter([
   {
@@ -58,10 +64,16 @@ export const router = createBrowserRouter([
     element: <FarmerBookings />,
   },
 
-  {
-    path: "/operator",
-    element: <OperatorHome />,
-  },
+
+{
+  path: "/operator",
+  element: (
+    <OperatorProtectedRoute>
+      <OperatorHome />
+    </OperatorProtectedRoute>
+  ),
+},
+
 
   {
   path: "/admin",
@@ -136,5 +148,29 @@ export const router = createBrowserRouter([
     </AdminProtectedRoute>
   ),
 },
+
+{
+  path: "/operator/login",
+  element: <OperatorLogin />,
+},
+
+{
+  path: "/operator/overview",
+  element: (
+    <OperatorProtectedRoute>
+      <OperatorOverview />
+    </OperatorProtectedRoute>
+  ),
+},
+
+{
+  path: "/operator/slots/:slotId",
+  element: (
+    <OperatorProtectedRoute>
+      <OperatorSlotManagement />
+    </OperatorProtectedRoute>
+  ),
+},
+
 
 ]);

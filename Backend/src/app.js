@@ -24,4 +24,7 @@ app.use("/api/admin", adminRoutes);
 const operatorRoutes = require("./routes/operator.routes");
 app.use("/api/operator", operatorRoutes);
 
+const notificationRoutes = require("./routes/notification.routes");
+app.use("/api/notifications", notificationRoutes);
+
 module.exports= app;
